@@ -20,11 +20,14 @@ command that talks to a small background daemon over a Unix socket.
 - Freehand pen with configurable colour and width
 - Eraser with configurable diameter and a visible size ring
 - Text placement and direct on-screen typing, including multi-line input
+- Vector shapes (circle, square, triangle, arrow, line, diamond, star) with
+  drag-to-place, resize handles and a rotation handle
 - Click-through by default; input is captured only during a mode
 - Colour and size aliases loaded from JSON files
 - Raw hex/RGB colours and pixel sizes still accepted on the command line
 - Persistent current tool settings, so colour and size are switched once
-- Pen and eraser modes exit on any key by default, with an Esc/Enter-only switch
+- Pen, eraser and shape modes exit on any key by default, with an Esc/Enter-only
+  switch
 - Window-manager and application shortcuts (Mod+key) still fire when they end
   a mode
 - Separate annotations for each workspace, switched with the active workspace
@@ -162,10 +165,22 @@ scrawl eraser
 The ring around the cursor shows the eraser size. Erasing is stored as an
 eraser stroke, so `undo` can restore what was removed.
 
+Draw a shape:
+
+```sh
+scrawl shape circle
+scrawl shape arrow --color neon --size bold
+scrawl shape square --fill
+```
+
+Drag to place the shape. After placing it, the shape stays selected: drag inside
+to move it, drag a corner to resize it, or drag the top handle to rotate it.
+Click outside the selected shape and drag to place another one.
+
 ```sh
 scrawl clear       # remove everything
 scrawl undo        # remove the most recent stroke or text
-scrawl current     # show the current pen, eraser and text settings
+scrawl current     # show the current pen, eraser, text and shape settings
 scrawl quit        # stop the daemon; annotations are lost
 ```
 
@@ -176,10 +191,11 @@ scrawl quit        # stop the daemon; annotations are lost
 | `scrawl pen` / `scrawl draw` | Interactive pen mode. Optional `--color`, `--size`. |
 | `scrawl eraser` / `scrawl erase` | Interactive eraser mode. Optional `--size`. |
 | `scrawl text` / `scrawl write` | Place text or type on screen. Optional `--at X,Y`, `--color`, `--size`, `--font`, `--bold`, `--italic`, and the text as arguments. |
-| `scrawl current [--json\|--tsv]` | Show the current pen, eraser and text settings. |
+| `scrawl shape` / `scrawl shapes` | Interactive shape mode. Choose a kind (`circle`, `square`, `triangle`, `arrow`, `line`, `diamond`, `star`). Optional `--color`, `--size`, `--fill` / `--no-fill`. |
+| `scrawl current [--json\|--tsv]` | Show the current pen, eraser, text and shape settings. |
 | `scrawl set WHAT VALUE` | Switch a setting and persist it. Behaviour options are written to `behavior.json`; tool settings to `settings.json`. |
 | `scrawl colors [--json\|--tsv]` | List colour aliases. |
-| `scrawl sizes [GROUP] [--json\|--tsv]` | List size aliases, optionally for `pen`, `eraser` or `text`. |
+| `scrawl sizes [GROUP] [--json\|--tsv]` | List size aliases, optionally for `pen`, `eraser`, `text` or `shape`. |
 | `scrawl config [--json\|--init]` | Show the config files, or create missing files and migrate a legacy config. |
 | `scrawl clear` / `scrawl all-clear` | Remove every annotation. |
 | `scrawl undo` | Remove the most recent item. |
@@ -207,7 +223,10 @@ until `scrawl quit`, logout, or a signal.
 | `text-font` | Font family |
 | `text-bold` | Bold on/off |
 | `text-italic` | Italic on/off |
-| `exit-on-any-key` | Pen/eraser exit on any key (`on`) or Esc/Enter only (`off`) |
+| `shape-color` | Shape stroke/fill colour |
+| `shape-size` | Shape stroke width |
+| `shape-filled` | Fill shapes on/off |
+| `exit-on-any-key` | Pen/eraser/shape exit on any key (`on`) or Esc/Enter only (`off`) |
 
 Boolean values accept `on`/`off`, `true`/`false`, `yes`/`no`, and `1`/`0`.
 `exit-on-any-key` changes `behavior.json`; every other name changes
@@ -223,8 +242,9 @@ project's `config/` directory and copied into
 | --- | --- |
 | `colors.json` | Colour aliases: alias to any GTK/CSS colour string. |
 | `sizes.json` | Size aliases: alias to a positive pixel value. |
-| `groups.json` | Ordered alias groups for the pen, eraser and text pickers. |
+| `groups.json` | Ordered alias groups for the pen, eraser, text and shape pickers. |
 | `behavior.json` | Interaction switches, currently `exit_on_any_key`. |
+| `shapes.json` | Shape aliases mapped to SVG path definitions (or SVG file references). |
 
 If the tracked files are unavailable (for example, an incomplete installation),
 the defaults compiled into `scrawl/defaults.py` remain the fallback. Current
@@ -241,6 +261,7 @@ files:
 | Pen | `red` (`#ff3b30`) | `thin` (4 px) |
 | Eraser | n/a | `eraser` (30 px) |
 | Text | `red` (`#ff3b30`) | `text` (32 px), `sans` |
+| Shape | `red` (`#ff3b30`) | `thin` (4 px), outline |
 
 To change the current values, use `scrawl set`; this writes
 `settings.json`. To change the compiled-in starting values, edit the constants
@@ -308,7 +329,8 @@ list of size aliases:
 {
   "pen": ["hairline", "thin", "normal", "bold", "marker"],
   "eraser": ["eraser", "eraser-large", "eraser-xl"],
-  "text": ["text-small", "text", "text-large", "text-xl"]
+  "text": ["text-small", "text", "text-large", "text-xl"],
+  "shape": ["hairline", "thin", "normal", "bold", "marker"]
 }
 ```
 
@@ -325,8 +347,8 @@ Interaction switches are stored in their own file:
 }
 ```
 
-With `true` (the default), any key press exits pen and eraser modes. Set it to
-`false` to restore Esc/Enter-only exits:
+With `true` (the default), any key press exits pen, eraser and shape modes. Set
+it to `false` to restore Esc/Enter-only exits:
 
 ```sh
 scrawl set exit-on-any-key off
@@ -336,7 +358,26 @@ scrawl set exit-on-any-key on
 `Ctrl+Z` still undoes the most recent item instead of exiting, and modifier keys
 pressed on their own (Shift, Ctrl, Alt, Super) do not count as an exit.
 Right-click always exits. Text mode keeps its own keys and is unaffected by
-this switch.
+this switch. While a shape is selected, drag a corner handle to resize it, drag
+the top handle to rotate it, or drag inside the shape to move it.
+
+### `shapes.json`
+
+Shapes are data-driven. Each entry maps a name to an SVG file (or an inline
+SVG path definition):
+
+```json
+{
+  "circle": { "file": "shapes/circle.svg" },
+  "arrow": { "file": "shapes/arrow.svg", "directional": true },
+  "my-icon": { "file": "/path/to/icon.svg" }
+}
+```
+
+Bundled shapes live as individual SVG files in `config/shapes/`. `file` can be a
+path relative to the scrawl config directory (for example `shapes/circle.svg`)
+or an absolute path. `directional` shapes (arrows/lines) follow the drag
+direction when placed. Inline `path` + `viewBox` definitions are also supported.
 
 Modifier shortcuts are not swallowed. If the exit key is pressed with Ctrl, Alt,
 Super or Meta held, the mode ends and the press is sent to the focused window or
@@ -390,6 +431,11 @@ missing file means the built-in aliases are used for that section.
     "font": "sans",
     "bold": false,
     "italic": false
+  },
+  "shape": {
+    "color": "red",
+    "size": "thin",
+    "filled": false
   }
 }
 ```
@@ -501,8 +547,10 @@ The package separates each responsibility into its own module:
 | `scrawl/cli.py` | Argument parsing and the client-side commands. |
 | `scrawl/daemon.py` | Daemon lifecycle, modes, drawing state and commands. |
 | `scrawl/overlay.py` | GTK3 override-redirect window and X11 input handling. |
-| `scrawl/renderer.py` | Cairo surface, strokes, text and eraser decorations. |
-| `scrawl/model.py` | Ordered drawing model: strokes, text items and undo. |
+| `scrawl/renderer.py` | Cairo surface, strokes, text, shapes and decorations. |
+| `scrawl/model.py` | Ordered drawing model: strokes, text, shapes and undo. |
+| `scrawl/shapes.py` | Shape geometry, outlines, bounds and selection handles. |
+| `scrawl/shape_tool.py` | Interactive shape draft, selection and handle editing. |
 | `scrawl/workspace.py` | Reports workspace switches. |
 | `scrawl/desktops.py` | Per-workspace drawing storage. |
 | `scrawl/config.py` | Split config files, persisted settings and value lookup. |
@@ -516,10 +564,10 @@ The daemon is single-instance per X display, protected by a lock file. The
 socket is created with mode `0600` under `$XDG_RUNTIME_DIR/scrawl/` or a
 per-user temporary directory. Commands and replies are newline-delimited JSON.
 
-Annotations are stored as an ordered list of pen strokes, eraser strokes and
-text items. The backing surface is a full-screen cairo image surface. Live
-drawing repaints only the dirty rectangle and replays intersecting items with
-a clip, which keeps translucent strokes uniform and makes undo
+Annotations are stored as an ordered list of pen strokes, eraser strokes, text
+items and shape items. The backing surface is a full-screen cairo image surface.
+Live drawing repaints only the dirty rectangle and replays intersecting items
+with a clip, which keeps translucent strokes uniform and makes undo
 straightforward. Eraser strokes use cairo's `OPERATOR_CLEAR`, so they remove
 alpha from the surface rather than painting over it.
 
@@ -537,7 +585,9 @@ scrawl/          application package
   defaults.py    built-in defaults and config schema
   runtime.py     virtual-environment bootstrap and daemon command
   colour.py      colour parsing and resolved colour values
-  model.py       strokes, text items and the drawing model
+  model.py       strokes, text, shapes and the drawing model
+  shapes.py      shape geometry and selection handles
+  shape_tool.py  interactive shape draft and editing
   renderer.py    cairo surface and painting
   overlay.py     GTK3 overlay window and X11 input handling
   workspace.py   workspace tracking
