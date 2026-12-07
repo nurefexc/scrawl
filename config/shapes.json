@@ -1,0 +1,62 @@
+{
+  "circle": {
+    "file": "shapes/circle.svg"
+  },
+  "square": {
+    "file": "shapes/square.svg"
+  },
+  "triangle": {
+    "file": "shapes/triangle.svg"
+  },
+  "arrow": {
+    "file": "shapes/arrow.svg",
+    "directional": true
+  },
+  "line": {
+    "file": "shapes/line.svg",
+    "closed": false,
+    "directional": true
+  },
+  "diamond": {
+    "file": "shapes/diamond.svg"
+  },
+  "star": {
+    "file": "shapes/star.svg"
+  },
+  "ellipse": {
+    "file": "shapes/ellipse.svg"
+  },
+  "rect": {
+    "file": "shapes/rect.svg"
+  },
+  "rounded-rect": {
+    "file": "shapes/rounded-rect.svg"
+  },
+  "pentagon": {
+    "file": "shapes/pentagon.svg"
+  },
+  "hexagon": {
+    "file": "shapes/hexagon.svg"
+  },
+  "octagon": {
+    "file": "shapes/octagon.svg"
+  },
+  "cross": {
+    "file": "shapes/cross.svg"
+  },
+  "x": {
+    "file": "shapes/x.svg"
+  },
+  "check": {
+    "file": "shapes/check.svg"
+  },
+  "heart": {
+    "file": "shapes/heart.svg"
+  },
+  "cloud": {
+    "file": "shapes/cloud.svg"
+  },
+  "bubble": {
+    "file": "shapes/bubble.svg"
+  }
+}

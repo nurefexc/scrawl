@@ -17,6 +17,7 @@ from .config import Config, Settings
 from .defaults import CONFIG_SECTIONS, DEFAULT_CONFIG, SET_FIELDS
 from .ipc import ScrawlClient
 from .paths import RuntimePaths
+from .shapes import normalize_kind, shape_names
 
 
 def parse_point(text: str) -> tuple[float, float]:
@@ -40,6 +41,13 @@ def parse_boolean(value: str, what: str) -> bool:
     if normalized in ("0", "false", "no", "off"):
         return False
     raise RuntimeError(f"expected a boolean for {what}, got {value!r}")
+
+
+def parse_shape_kind(value: str) -> str:
+    name = str(value).strip()
+    if not name:
+        raise argparse.ArgumentTypeError("shape name must not be empty")
+    return name
 
 
 class Cli:
@@ -128,6 +136,7 @@ class Cli:
         pen = current["pen"]
         eraser = current["eraser"]
         text = current["text"]
+        shape = current["shape"]
         print(
             f"pen: {pen['color']} ({pen['color_hex']}), "
             f"{pen['size']} ({pen['size_px']:g} px)"
@@ -136,6 +145,11 @@ class Cli:
         print(
             f"text: {text['color']} ({text['color_hex']}), "
             f"{text['size']} ({text['size_px']:g} px), {text['font']}"
+        )
+        print(
+            f"shape: {shape['color']} ({shape['color_hex']}), "
+            f"{shape['size']} ({shape['size_px']:g} px), "
+            f"{'filled' if shape.get('filled') else 'outline'}"
         )
         print(f"config dir: {self.paths.config_dir()}")
         print(f"settings: {self.paths.settings_path()}")
@@ -167,7 +181,7 @@ class Cli:
             return 0
 
         if getattr(args, "tsv", False):
-            for tool in ("pen", "eraser", "text"):
+            for tool in ("pen", "eraser", "text", "shape"):
                 item = current[tool]
                 color = (
                     item["color"] if item["color"] is not None else "-"
@@ -183,7 +197,7 @@ class Cli:
                 )
             return 0
 
-        for tool in ("pen", "eraser", "text"):
+        for tool in ("pen", "eraser", "text", "shape"):
             item = current[tool]
             if item["color"] is None:
                 print(f"{tool}: {item['size']} ({item['size_px']:g} px)")
@@ -195,6 +209,8 @@ class Cli:
                         suffix += ", bold"
                     if item.get("italic"):
                         suffix += ", italic"
+                elif tool == "shape":
+                    suffix = ", filled" if item.get("filled") else ", outline"
                 print(
                     f"{tool}: {item['color']} ({item['color_hex']}), "
                     f"{item['size']} ({item['size_px']:g} px){suffix}"
@@ -217,7 +233,7 @@ class Cli:
             config.resolve_colour(value)
         elif field == "size":
             config.resolve_size(value)
-        elif field in ("bold", "italic"):
+        elif field in ("bold", "italic", "filled"):
             value = parse_boolean(value, args.what)
         elif field == "font":
             if not str(value).strip():
@@ -303,6 +319,7 @@ class Cli:
         pen = defaults["pen"]
         eraser = defaults["eraser"]
         text = defaults["text"]
+        shape = defaults["shape"]
         print(f"config dir: {self.paths.config_dir()}")
         for section in CONFIG_SECTIONS:
             path = self.paths.config_path(section)
@@ -315,8 +332,13 @@ class Cli:
         print(f"default eraser: {eraser.get('size')} (built in)")
         print(f"default text: {text.get('color')} / {text.get('size')} (built in)")
         print(
+            f"default shape: {shape.get('color')} / {shape.get('size')} "
+            f"({'filled' if shape.get('filled') else 'outline'}, built in)"
+        )
+        print(
             "exit on any key: "
-            f"{'on' if config.exit_on_any_key else 'off'} (pen and eraser)"
+            f"{'on' if config.exit_on_any_key else 'off'} "
+            "(pen, eraser and shape)"
         )
         print(f"current settings: {self.paths.settings_path()}")
         return 0
@@ -465,6 +487,50 @@ class Cli:
         self.client.exchange(command)
         return 0
 
+    def cmd_shape(self, args: argparse.Namespace) -> int:
+        config, settings = self._load()
+        kind = normalize_kind(args.kind, config.shapes)
+
+        if args.color is not None:
+            settings.set("shape", "color", args.color)
+        if args.size is not None:
+            settings.set("shape", "size", args.size)
+        if args.fill:
+            settings.set("shape", "filled", True)
+        if args.no_fill:
+            settings.set("shape", "filled", False)
+
+        values = config.tool_values("shape", settings)
+        settings.save()
+
+        command: dict[str, Any] = {
+            "cmd": "shape",
+            "kind": kind,
+            "color": [float(channel) for channel in values["color"]],
+            "size": values["size"],
+            "filled": values["filled"],
+            "exit_on_any_key": config.exit_on_any_key,
+        }
+
+        if sys.stderr.isatty():
+            exit_hint = (
+                "any key"
+                if config.exit_on_any_key
+                else "Esc / Enter"
+            )
+            style = "filled" if values["filled"] else "outline"
+            print(
+                f"{APP_NAME}: drawing {args.kind} shapes in "
+                f"{values['color_name']} ({values['color_hex']}) at "
+                f"{values['size_name']} ({values['size_px']:g} px, {style}) - "
+                f"drag to place; then drag a corner to resize, the top handle to "
+                f"rotate; exit: {exit_hint} / right-click",
+                file=sys.stderr,
+                flush=True,
+            )
+        self.client.exchange(command)
+        return 0
+
     # -- parser -----------------------------------------------------------
 
     def build_parser(self) -> argparse.ArgumentParser:
@@ -472,8 +538,9 @@ class Cli:
             prog=APP_NAME,
             description=(
                 "Click-through screen annotation overlay controlled entirely "
-                "from the command line. Pen and eraser modes exit on any key by "
-                "default; every mode also exits with Esc, Enter or a right-click."
+                "from the command line. Pen, eraser and shape modes exit on any "
+                "key by default; every mode also exits with Esc, Enter or a "
+                "right-click."
             ),
             formatter_class=argparse.RawDescriptionHelpFormatter,
             epilog=(
@@ -486,6 +553,8 @@ class Cli:
                 "  scrawl set exit-on-any-key off   # Esc/Enter exits only\n"
                 "  scrawl eraser                    # current eraser size\n"
                 "  scrawl text --at 100,100 --size text-large 'Hello world'\n"
+                "  scrawl shape circle              # drag to draw, handles to edit\n"
+                "  scrawl shape arrow --color neon --size bold --fill\n"
                 "  scrawl current --tsv\n"
                 "  scrawl config --init\n"
                 "  scrawl clear\n"
@@ -599,6 +668,57 @@ class Cli:
         text.add_argument("--italic", action="store_true", help="italic")
         text.set_defaults(func=self.cmd_text)
 
+        shape = sub.add_parser(
+            "shape",
+            aliases=["shapes"],
+            help="draw vector shapes with resize and rotation handles",
+            description=(
+                "Interactive shape mode. Drag to draw the selected shape. "
+                "The new shape stays selected: drag a corner handle to resize, "
+                "drag the handle above it to rotate, or drag inside it to move. "
+                "Click outside and drag to add another shape. By default any "
+                "key exits; right-click also exits."
+            ),
+        )
+        shape.add_argument(
+            "kind",
+            type=parse_shape_kind,
+            metavar="KIND",
+            help="shape name from config/shapes.json (default built-ins: circle, square, triangle, arrow, line, diamond, star)",
+        )
+        shape.add_argument(
+            "--color",
+            "-c",
+            default=None,
+            metavar="COLOR",
+            help=(
+                "colour alias from config or any GTK colour "
+                "(default: current setting)"
+            ),
+        )
+        shape.add_argument(
+            "--size",
+            "-s",
+            default=None,
+            metavar="PX",
+            help=(
+                "stroke width alias from config or pixels "
+                "(default: current setting)"
+            ),
+        )
+        fill = shape.add_mutually_exclusive_group()
+        fill.add_argument(
+            "--fill",
+            action="store_true",
+            help="fill the shape with its stroke colour and remember it",
+        )
+        fill.add_argument(
+            "--no-fill",
+            action="store_true",
+            help="draw only the outline and remember it",
+        )
+        shape.set_defaults(func=self.cmd_shape)
+
         clear = sub.add_parser(
             "clear",
             aliases=["all-clear", "allclear"],
@@ -631,7 +751,7 @@ class Cli:
 
         current = sub.add_parser(
             "current",
-            help="show the current pen, eraser and text settings",
+            help="show the current pen, eraser, text and shape settings",
         )
         current.add_argument(
             "--json",
@@ -681,7 +801,7 @@ class Cli:
         sizes.add_argument(
             "group",
             nargs="?",
-            choices=["pen", "eraser", "text"],
+            choices=["pen", "eraser", "text", "shape"],
             default=None,
             help="show only the group used by this tool",
         )

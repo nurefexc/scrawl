@@ -7,7 +7,8 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Optional
 
-from .model import DrawingItem, Stroke, TextItem
+from .model import DrawingItem, ShapeItem, Stroke, TextItem
+from .shapes import HANDLE_SIZE, build_path
 
 
 class Renderer:
@@ -186,11 +187,30 @@ class Renderer:
         finally:
             cr.restore()
 
+    def render_shape(self, cr, item: ShapeItem) -> None:
+        cr.save()
+        try:
+            cr.translate(item.cx, item.cy)
+            cr.rotate(item.rotation)
+            closed = build_path(cr, item)
+            if item.filled and closed:
+                cr.set_source_rgba(*item.color)
+                cr.fill_preserve()
+            cr.set_source_rgba(*item.color)
+            cr.set_line_width(max(0.1, item.line_width))
+            cr.set_line_cap(self.cairo.LINE_CAP_ROUND)
+            cr.set_line_join(self.cairo.LINE_JOIN_ROUND)
+            cr.stroke()
+        finally:
+            cr.restore()
+
     def render_item(self, cr, item: DrawingItem) -> None:
         if isinstance(item, Stroke):
             self.render_stroke(cr, item)
-        else:
+        elif isinstance(item, TextItem):
             self.render_text(cr, item)
+        else:
+            self.render_shape(cr, item)
 
     def repaint(
         self,
@@ -284,3 +304,74 @@ class Renderer:
             cr.stroke()
         finally:
             cr.restore()
+
+    def draw_shape_selection(
+        self,
+        cr,
+        item: ShapeItem,
+        handles: dict[str, tuple[float, float]],
+        active_handle: Optional[str] = None,
+    ) -> None:
+        cairo = self.cairo
+        corners = [handles["nw"], handles["ne"], handles["se"], handles["sw"]]
+        top_mid = (
+            (handles["nw"][0] + handles["ne"][0]) / 2.0,
+            (handles["nw"][1] + handles["ne"][1]) / 2.0,
+        )
+        rotate = handles["rotate"]
+
+        cr.save()
+        try:
+            cr.set_operator(cairo.OPERATOR_OVER)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+
+            # A dark underlay keeps the dashed box readable on any surface.
+            cr.set_line_width(3.0)
+            cr.set_source_rgba(0.05, 0.05, 0.05, 0.75)
+            cr.move_to(*corners[0])
+            for point in corners[1:]:
+                cr.line_to(*point)
+            cr.close_path()
+            cr.move_to(*top_mid)
+            cr.line_to(*rotate)
+            cr.stroke()
+
+            cr.set_line_width(1.25)
+            cr.set_dash([5.0, 4.0])
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+            cr.move_to(*corners[0])
+            for point in corners[1:]:
+                cr.line_to(*point)
+            cr.close_path()
+            cr.move_to(*top_mid)
+            cr.line_to(*rotate)
+            cr.stroke()
+            cr.set_dash([])
+
+            for name in ("nw", "ne", "se", "sw"):
+                x, y = handles[name]
+                half = HANDLE_SIZE / 2.0
+                cr.rectangle(x - half, y - half, HANDLE_SIZE, HANDLE_SIZE)
+                if name == active_handle:
+                    cr.set_source_rgba(0.35, 0.65, 1.0, 0.95)
+                else:
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+                cr.fill_preserve()
+                cr.set_line_width(1.5)
+                cr.set_source_rgba(0.05, 0.05, 0.05, 0.9)
+                cr.stroke()
+
+            radius = HANDLE_SIZE * 0.65
+            cr.arc(rotate[0], rotate[1], radius, 0, 2 * math.pi)
+            if active_handle == "rotate":
+                cr.set_source_rgba(0.35, 0.65, 1.0, 0.95)
+            else:
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+            cr.fill_preserve()
+            cr.set_line_width(1.5)
+            cr.set_source_rgba(0.05, 0.05, 0.05, 0.9)
+            cr.stroke()
+        finally:
+            cr.restore()
+

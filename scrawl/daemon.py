@@ -22,6 +22,7 @@ from .defaults import (
     DEFAULT_ERASER_SIZE,
     DEFAULT_FONT,
     DEFAULT_PEN_SIZE,
+    DEFAULT_SHAPE_SIZE,
     DEFAULT_TEXT_SIZE,
 )
 from .desktops import DesktopDrawings
@@ -30,6 +31,8 @@ from .model import Drawing, Stroke, TextItem
 from .overlay import OverlayWindow
 from .paths import RuntimePaths
 from .renderer import Renderer
+from .shape_tool import ShapeTool
+from .shapes import normalize_kind, shape_names
 from .workspace import WorkspaceWatcher
 
 # GTK 3.24 deprecates a few APIs that are still the cleanest way to build a
@@ -88,6 +91,7 @@ class ScrawlDaemon:
         self.eraser_pos: Optional[tuple[float, float]] = None
         self.ring_bbox: Optional[tuple[float, float, float, float]] = None
         self.text_edit: Optional[dict[str, Any]] = None
+        self.shape_tool: Optional[ShapeTool] = None
         self.caret_visible = True
         self.caret_timer: Optional[int] = None
         self.visible = True
@@ -258,6 +262,7 @@ class ScrawlDaemon:
         self.client = client
         self._watch_client(client)
         self.text_edit = None
+        self._discard_shape_tool()
         self.drawing.current_stroke = None
         self._clear_ring()
         self._ensure_visible()
@@ -271,10 +276,24 @@ class ScrawlDaemon:
             at = self.params.get("at")
             if at is not None:
                 self._begin_text_entry(float(at[0]), float(at[1]))
+        elif mode == "shape":
+            shapes_config = self._load_shapes_config()
+            self.shape_tool = ShapeTool(
+                self.drawing,
+                kind=str(self.params.get("kind", "circle")),
+                color=tuple(self.params.get("color", (0.0, 0.0, 0.0, 1.0))),
+                line_width=float(self.params.get("size", DEFAULT_SHAPE_SIZE)),
+                filled=bool(self.params.get("filled", False)),
+                shapes_config=shapes_config,
+            )
+            self._enter_interactive("CROSSHAIR")
         else:
             raise ValueError(f"unknown mode: {mode}")
 
-        self._log(f"mode={mode} size={self.params.get('size', '-')}")
+        detail = ""
+        if mode == "shape":
+            detail = f"kind={self.params.get('kind', '-')} "
+        self._log(f"mode={mode} {detail}size={self.params.get('size', '-')}")
 
     def _end_mode(self, reason: str, reply: bool = True) -> None:
         if self.mode is None and self.client is None:
@@ -283,6 +302,7 @@ class ScrawlDaemon:
         if self.text_edit is not None:
             self._cancel_text_entry()
         self._clear_ring()
+        self._discard_shape_tool()
         self.mode = None
         self.params = {}
         self._leave_interactive()
@@ -294,6 +314,14 @@ class ScrawlDaemon:
             self._reply(client, {"ok": True, "event": "done", "reason": reason})
         if self.overlay is not None:
             self.overlay.queue_draw()
+
+    def _discard_shape_tool(self) -> None:
+        if self.shape_tool is None:
+            return
+        dirty = self.shape_tool.cancel()
+        self.shape_tool = None
+        if dirty is not None:
+            self._repaint_region(dirty)
 
     # -- client liveness watch --------------------------------------------
 
@@ -390,6 +418,8 @@ class ScrawlDaemon:
 
             if self.text_edit is not None:
                 self._draw_text_edit(cr)
+            if self.shape_tool is not None:
+                self.shape_tool.draw_overlay(self.renderer, cr)
             if self.mode == "eraser" and self.eraser_pos is not None:
                 self._draw_eraser_ring(cr)
         finally:
@@ -576,6 +606,13 @@ class ScrawlDaemon:
                 self._update_ring(x, y)
             return True
 
+        if self.mode == "shape":
+            if self.shape_tool is not None:
+                dirty = self.shape_tool.press(x, y)
+                if dirty is not None:
+                    self._repaint_region(dirty)
+            return True
+
         if self.mode == "text":
             if self.text_edit is not None:
                 return True
@@ -605,6 +642,12 @@ class ScrawlDaemon:
     def _on_button_release(self, _widget, event) -> bool:
         if event.button != 1:
             return False
+        if self.mode == "shape" and self.shape_tool is not None:
+            shift = bool(event.state & self.Gdk.ModifierType.SHIFT_MASK)
+            dirty = self.shape_tool.release(float(event.x), float(event.y), shift)
+            if dirty is not None:
+                self._repaint_region(dirty)
+            return True
         if self.drawing.current_stroke is not None:
             self.drawing.current_stroke = None
             return True
@@ -614,6 +657,13 @@ class ScrawlDaemon:
         if self.mode is None:
             return False
         x, y = float(event.x), float(event.y)
+
+        if self.mode == "shape" and self.shape_tool is not None:
+            shift = bool(event.state & self.Gdk.ModifierType.SHIFT_MASK)
+            dirty = self.shape_tool.motion(x, y, shift)
+            if dirty is not None:
+                self._repaint_region(dirty)
+            return True
 
         if self.mode == "eraser":
             self._update_ring(x, y)
@@ -699,7 +749,7 @@ class ScrawlDaemon:
             return True
 
         if (
-            self.mode in ("pen", "eraser")
+            self.mode in ("pen", "eraser", "shape")
             and self.params.get("exit_on_any_key", True)
             and not self._is_modifier_key(keyval)
         ):
@@ -944,10 +994,20 @@ class ScrawlDaemon:
         self._ensure_visible()
 
     def _undo(self) -> None:
+        if self.shape_tool is not None and (
+            self.shape_tool.draft is not None
+            or self.shape_tool.selected is not None
+        ):
+            dirty = self.shape_tool.cancel()
+            if dirty is not None:
+                self._repaint_region(dirty)
+            return
         if self.drawing.undo():
             self._full_repaint()
 
     def _clear(self) -> None:
+        if self.shape_tool is not None:
+            self.shape_tool.cancel()
         self.drawing.clear()
         self.text_edit = None
         if self.caret_timer is not None:
@@ -957,6 +1017,16 @@ class ScrawlDaemon:
                 pass
             self.caret_timer = None
         self._full_repaint()
+
+    def _load_shapes_config(self) -> dict[str, Any]:
+        try:
+            from .config import Config
+
+            config = Config(self.paths)
+            config.load()
+            return dict(config.shapes)
+        except Exception:
+            return {}
 
     def _text_params(self, cmd: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -1010,6 +1080,22 @@ class ScrawlDaemon:
                     )
                 else:
                     self._set_mode("text", params, client)
+
+            elif action == "shape":
+                shapes_config = self._load_shapes_config()
+                params = {
+                    "kind": normalize_kind(cmd.get("kind", "circle"), shapes_config),
+                    "color": tuple(
+                        float(value) for value in cmd.get("color", [1, 0, 0, 1])
+                    ),
+                    "size": float(cmd.get("size", DEFAULT_SHAPE_SIZE)),
+                    "filled": bool(cmd.get("filled", False)),
+                    "exit_on_any_key": bool(
+                        cmd.get("exit_on_any_key", True)
+                    ),
+                }
+                # Keep config in params path? No; mode loads it.
+                self._set_mode("shape", params, client)
 
             elif action == "clear":
                 if self.mode is not None:

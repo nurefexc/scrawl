@@ -100,6 +100,62 @@ def merge_config_section(
             config[section][key] = value
         return
 
+    if section == "shapes":
+        for name, value in data.items():
+            key = str(name).strip()
+            if not key:
+                raise RuntimeError(f"invalid shape in {path}: empty name")
+            if isinstance(value, str):
+                # Alias to another shape name or builtin.
+                config[section][key] = value
+                continue
+            if not isinstance(value, dict):
+                raise RuntimeError(
+                    f"invalid shape in {path}: {name!r} must be an object or string"
+                )
+            shape: dict[str, Any] = {}
+            if "file" in value:
+                if not isinstance(value["file"], str) or not value["file"].strip():
+                    raise RuntimeError(
+                        f"invalid shape in {path}: {name!r} file must be a path string"
+                    )
+                shape["file"] = value["file"]
+            if "path" in value:
+                if not isinstance(value["path"], str) or not value["path"].strip():
+                    raise RuntimeError(
+                        f"invalid shape in {path}: {name!r} path must be an SVG path string"
+                    )
+                shape["path"] = value["path"]
+            if "viewBox" in value:
+                box = value["viewBox"]
+                if (
+                    not isinstance(box, list)
+                    or len(box) != 4
+                    or not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in box)
+                ):
+                    raise RuntimeError(
+                        f"invalid shape in {path}: {name!r} viewBox must be [x,y,w,h]"
+                    )
+                shape["viewBox"] = [float(n) for n in box]
+            if "closed" in value:
+                if not isinstance(value["closed"], bool):
+                    raise RuntimeError(
+                        f"invalid shape in {path}: {name!r} closed must be true or false"
+                    )
+                shape["closed"] = value["closed"]
+            if "directional" in value:
+                if not isinstance(value["directional"], bool):
+                    raise RuntimeError(
+                        f"invalid shape in {path}: {name!r} directional must be true or false"
+                    )
+                shape["directional"] = value["directional"]
+            if "path" not in shape and "file" not in shape:
+                raise RuntimeError(
+                    f"invalid shape in {path}: {name!r} needs a 'path' or 'file'"
+                )
+            config[section][key] = shape
+        return
+
     raise RuntimeError(f"unknown config section: {section!r}")
 
 
@@ -135,6 +191,10 @@ class Config:
     @property
     def behavior(self) -> dict[str, Any]:
         return self.data.get("behavior", {})
+
+    @property
+    def shapes(self) -> dict[str, Any]:
+        return self.data.get("shapes", {})
 
     @property
     def exit_on_any_key(self) -> bool:
@@ -196,6 +256,7 @@ class Config:
                 backup = f"{backup}.{int(time.time())}"
             os.replace(legacy, backup)
             messages.append(f"moved {legacy} to {backup}")
+            self._init_shape_files(messages)
             return messages
 
         for section in CONFIG_SECTIONS:
@@ -205,7 +266,34 @@ class Config:
             else:
                 write_json(path, self.bundled_section(section))
                 messages.append(f"wrote {path}")
+        self._init_shape_files(messages)
         return messages
+
+    def _init_shape_files(self, messages: list[str]) -> None:
+        """Copy bundled SVG shape files when missing."""
+        source_dir = os.path.join(bundled_config_dir(), "shapes")
+        if not os.path.isdir(source_dir):
+            return
+        target_dir = os.path.join(self.paths.config_dir(), "shapes")
+        self.paths.ensure_private_dir(target_dir)
+        for name in sorted(os.listdir(source_dir)):
+            if not name.lower().endswith(".svg"):
+                continue
+            source = os.path.join(source_dir, name)
+            target = os.path.join(target_dir, name)
+            if os.path.exists(target):
+                continue
+            try:
+                with open(source, "r", encoding="utf-8") as handle:
+                    content = handle.read()
+                temporary = f"{target}.tmp.{os.getpid()}"
+                with open(temporary, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                os.chmod(temporary, 0o600)
+                os.replace(temporary, target)
+                messages.append(f"wrote {target}")
+            except OSError:
+                continue
 
     @staticmethod
     def _empty_section(section: str) -> dict[str, Any]:
@@ -233,7 +321,12 @@ class Config:
 
     def tool_values(self, tool: str, settings: "Settings") -> dict[str, Any]:
         values = settings.data.get(tool, {})
-        size_default = {"pen": "thin", "eraser": "eraser", "text": "text"}[tool]
+        size_default = {
+            "pen": "thin",
+            "eraser": "eraser",
+            "text": "text",
+            "shape": "thin",
+        }[tool]
         size, size_name = self.resolve_size(values.get("size", size_default))
 
         if tool == "eraser":
@@ -260,11 +353,13 @@ class Config:
                     "italic": bool(values.get("italic", False)),
                 }
             )
+        elif tool == "shape":
+            result["filled"] = bool(values.get("filled", False))
         return result
 
     def current(self, settings: "Settings") -> dict[str, dict[str, Any]]:
         data: dict[str, dict[str, Any]] = {}
-        for tool in ("pen", "eraser", "text"):
+        for tool in ("pen", "eraser", "text", "shape"):
             values = self.tool_values(tool, settings)
             item: dict[str, Any] = {
                 "color": values.get("color_name"),
@@ -280,6 +375,8 @@ class Config:
                         "italic": values.get("italic", False),
                     }
                 )
+            elif tool == "shape":
+                item["filled"] = bool(values.get("filled", False))
             data[tool] = item
         return data
 
@@ -289,6 +386,7 @@ def default_settings() -> dict[str, dict[str, Any]]:
     pen = defaults.get("pen", {})
     eraser = defaults.get("eraser", {})
     text = defaults.get("text", {})
+    shape = defaults.get("shape", {})
     return {
         "pen": {
             "color": pen.get("color", "red"),
@@ -303,6 +401,11 @@ def default_settings() -> dict[str, dict[str, Any]]:
             "font": text.get("font", DEFAULT_FONT),
             "bold": bool(text.get("bold", False)),
             "italic": bool(text.get("italic", False)),
+        },
+        "shape": {
+            "color": shape.get("color", "red"),
+            "size": shape.get("size", "thin"),
+            "filled": bool(shape.get("filled", False)),
         },
     }
 
@@ -327,7 +430,7 @@ class Settings:
             return settings
         if not isinstance(data, dict):
             return settings
-        for tool in ("pen", "eraser", "text"):
+        for tool in ("pen", "eraser", "text", "shape"):
             stored = data.get(tool)
             if isinstance(stored, dict):
                 for key in settings.data[tool]:

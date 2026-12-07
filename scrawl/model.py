@@ -1,6 +1,6 @@
 # Copyright (c) 2026 nurefexc
 # SPDX-License-Identifier: MIT
-"""Drawing model: strokes, text items and the ordered annotation list."""
+"""Drawing model: strokes, text items, shapes and the ordered item list."""
 
 from __future__ import annotations
 
@@ -44,7 +44,27 @@ class TextItem:
     bbox: Optional[tuple[float, float, float, float]] = None
 
 
-DrawingItem = Stroke | TextItem
+@dataclass
+class ShapeItem:
+    """A vector shape defined by a rotated bounding box."""
+
+    kind: str
+    cx: float
+    cy: float
+    width: float
+    height: float
+    color: tuple[float, float, float, float]
+    line_width: float
+    rotation: float = 0.0
+    filled: bool = False
+    bbox: Optional[tuple[float, float, float, float]] = None
+    path: str = ""
+    view_box: tuple[float, float, float, float] = (-1.0, -1.0, 2.0, 2.0)
+    closed: bool = True
+    directional: bool = False
+
+
+DrawingItem = Stroke | TextItem | ShapeItem
 
 
 class Drawing:

@@ -16,5 +16,12 @@
     "text",
     "text-large",
     "text-xl"
+  ],
+  "shape": [
+    "hairline",
+    "thin",
+    "normal",
+    "bold",
+    "marker"
   ]
 }
